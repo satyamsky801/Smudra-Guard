@@ -84,7 +84,7 @@ export const SOSModal: React.FC<SOSModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sos-modal-title"
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-[#040D18]/80 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#040D18]/80 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
     >
       <div className="w-full max-w-lg rounded-2xl bg-[#07192E] border-2 border-[#EF4444] text-[#EAF4FA] shadow-2xl overflow-hidden my-auto">
         {/* Emergency Top Bar */}

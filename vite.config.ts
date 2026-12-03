@@ -85,7 +85,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^https:\/\/(server\.arcgisonline\.com|tiles\.openseamap\.org|tiles\.emodnet-bathymetry\.eu|[a-z]\.basemaps\.cartocdn\.com|[a-z]\.tile\.openstreetmap\.org)\/.*/i,
+              urlPattern: /^https:\/\/(server\.arcgisonline\.com|tiles\.openseamap\.org|tiles\.emodnet-bathymetry\.eu|[a-z]\.tile\.openstreetmap\.org)\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'marine-map-tiles-cache',

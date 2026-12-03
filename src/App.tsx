@@ -73,6 +73,14 @@ export default function App() {
   const [mode, setMode] = useState<OperationMode>('fisherman');
   const [mobileTab, setMobileTab] = useState<MobileTabId>('map');
 
+  // Strict 4-second full-screen logo splash timer
+  useEffect(() => {
+    const splashTimer = window.setTimeout(() => {
+      setShowSplash(false);
+    }, 4000);
+    return () => window.clearTimeout(splashTimer);
+  }, []);
+
   // Map layer state
   const [baseLayer, setBaseLayer] = useState<BaseLayerId>('ocean');
   const [showSeamarks, setShowSeamarks] = useState(true);
@@ -117,8 +125,10 @@ export default function App() {
     breadcrumb: [DEFAULT_HARBOR.offshoreProbe],
   });
   const [isGpsActive, setIsGpsActive] = useState(false);
+  const [isAcquiringGps, setIsAcquiringGps] = useState(false);
   const [isSimulatingBoat, setIsSimulatingBoat] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [mapFocusSignal, setMapFocusSignal] = useState<{ coords: Coordinates; zoom?: number; seq: number } | null>(null);
 
   // Safety AI Bot state (auto-populated local survival brief + optional Gemini enhancement + interactive chat)
   const [geminiBrief, setGeminiBrief] = useState<AISafetyBrief | null>(cachedInit?.aiBrief ?? null);
@@ -140,6 +150,9 @@ export default function App() {
 
   const fetchSeqRef = useRef(0);
   const gpsWatchIdRef = useRef<number | null>(null);
+  const gpsLastFixRef = useRef<{ coords: Coordinates; timeMs: number } | null>(null);
+  const gpsLastProbeRef = useRef<Coordinates | null>(null);
+  const currentVelocityRef = useRef(0.35);
   const simTickRef = useRef(0);
   const lastDispatchedSignatureRef = useRef<string>('');
 
@@ -322,6 +335,7 @@ export default function App() {
 
   // Auto-open Automated Coast Guard Alert Dispatch Modal whenever a new depth/wave alarm triggers
   useEffect(() => {
+    if (showSplash) return;
     if (activeAlarms.length === 0) {
       lastDispatchedSignatureRef.current = '';
       return;
@@ -338,12 +352,12 @@ export default function App() {
       lastDispatchedSignatureRef.current = signature;
       setIsCoastGuardModalOpen(true);
     }
-  }, [activeAlarms, displayedTelemetry.coords.lat, displayedTelemetry.coords.lng, isDeepBreachSimulated, isDangerSimulated]);
+  }, [showSplash, activeAlarms, displayedTelemetry.coords.lat, displayedTelemetry.coords.lng, isDeepBreachSimulated, isDangerSimulated]);
 
   // Manage Web Audio API Siren Loop based on active alarms & mute state
   useEffect(() => {
     marineAlarmAudio.setMuted(isMuted);
-    if (activeAlarms.length > 0 && !isMuted) {
+    if (!showSplash && activeAlarms.length > 0 && !isMuted) {
       marineAlarmAudio.startDangerLoop();
     } else {
       marineAlarmAudio.stopLoop();
@@ -351,7 +365,7 @@ export default function App() {
     return () => {
       marineAlarmAudio.stopLoop();
     };
-  }, [activeAlarms.length, isMuted]);
+  }, [showSplash, activeAlarms.length, isMuted]);
 
   const handleToggleDangerSimulation = () => {
     setIsDeepBreachSimulated(false);
@@ -424,78 +438,157 @@ export default function App() {
     void probeLocation(preset.offshoreProbe);
   };
 
-  // Live Geolocation watchPosition
-  const handleToggleGps = () => {
-    if (isGpsActive) {
-      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+  // Keep ocean current velocity synced for drift readout inside GPS callbacks
+  useEffect(() => {
+    currentVelocityRef.current = displayedTelemetry.currentVelocityMs;
+  }, [displayedTelemetry.currentVelocityMs]);
+
+  const stopGpsWatch = useCallback(() => {
+    if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      gpsWatchIdRef.current = null;
+    }
+    setIsGpsActive(false);
+    setIsAcquiringGps(false);
+  }, []);
+
+  const startGpsWatch = useCallback(
+    (highAccuracy: boolean) => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setGpsError('Geolocation is not supported in this browser. Use Sim Boat to test vessel tracking.');
+        return;
+      }
+
+      if (gpsWatchIdRef.current !== null) {
         navigator.geolocation.clearWatch(gpsWatchIdRef.current);
         gpsWatchIdRef.current = null;
       }
-      setIsGpsActive(false);
+
+      setIsSimulatingBoat(false);
+      setGpsError(null);
+      setIsGpsActive(true);
+      setIsAcquiringGps(true);
+
+      gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          const nextCoords: Coordinates = {
+            lat: Number(pos.coords.latitude.toFixed(5)),
+            lng: Number(pos.coords.longitude.toFixed(5)),
+          };
+          const nowMs = pos.timestamp || Date.now();
+          const prevFix = gpsLastFixRef.current;
+
+          // Estimate ground speed in knots when browser returns null speed
+          let speedKt = 0;
+          if (typeof pos.coords.speed === 'number' && !Number.isNaN(pos.coords.speed) && pos.coords.speed >= 0) {
+            speedKt = Number((pos.coords.speed * 1.94384).toFixed(1));
+          } else if (prevFix) {
+            const dtHours = (nowMs - prevFix.timeMs) / 3600000;
+            const distKm = haversineDistanceKm(prevFix.coords, nextCoords);
+            if (dtHours > 0.0005 && distKm >= 0.005) {
+              speedKt = Number(Math.min(60, kmToNauticalMiles(distKm) / dtHours).toFixed(1));
+            }
+          }
+
+          const nativeHeading =
+            typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+              ? pos.coords.heading
+              : null;
+
+          const isFirstGpsLock = !prevFix;
+          gpsLastFixRef.current = { coords: nextCoords, timeMs: nowMs };
+          setIsAcquiringGps(false);
+          setGpsError(null);
+
+          setVessel((prev) => {
+            const switchingToGps = prev.source !== 'gps';
+            const movedKm = haversineDistanceKm(prev.coords, nextCoords);
+            const computedHeading =
+              nativeHeading ??
+              (!switchingToGps && movedKm >= 0.005
+                ? calculateBearingDeg(prev.coords, nextCoords)
+                : prev.headingDeg);
+
+            // Reset breadcrumb on first live GPS lock so we don't draw a line from Mumbai to user's actual location
+            let nextTrail: Coordinates[];
+            if (switchingToGps || prev.breadcrumb.length === 0) {
+              nextTrail = [nextCoords];
+            } else if (movedKm >= 0.005) {
+              nextTrail = [...prev.breadcrumb, nextCoords].slice(-120);
+            } else {
+              nextTrail = prev.breadcrumb;
+            }
+
+            return {
+              coords: nextCoords,
+              speedKnots: speedKt,
+              headingDeg: computedHeading,
+              driftKnots: Number((currentVelocityRef.current * 1.94384).toFixed(1)),
+              accuracyM: Math.round(pos.coords.accuracy),
+              source: 'gps',
+              breadcrumb: nextTrail,
+            };
+          });
+
+          // Auto-center the map on the very first live GPS lock
+          if (isFirstGpsLock) {
+            setMapFocusSignal({ coords: nextCoords, zoom: 12, seq: Date.now() });
+          }
+
+          // Throttle bathymetry/weather API probes to first fix or >50m movement
+          const lastProbe = gpsLastProbeRef.current;
+          if (!lastProbe || haversineDistanceKm(lastProbe, nextCoords) >= 0.05) {
+            gpsLastProbeRef.current = nextCoords;
+            void probeLocation(nextCoords);
+          }
+        },
+        (err) => {
+          // If high-accuracy GPS times out or is unavailable indoors/on desktop, seamlessly fall back to network/standard geolocation
+          if (highAccuracy && (err.code === err.TIMEOUT || err.code === err.POSITION_UNAVAILABLE)) {
+            startGpsWatch(false);
+            return;
+          }
+
+          stopGpsWatch();
+          if (err.code === err.PERMISSION_DENIED) {
+            setGpsError(
+              'Location permission denied. Allow location access in your browser bar, or tap "Sim Boat" to test live tracking.',
+            );
+          } else {
+            setGpsError(
+              `GPS signal unavailable (${err.message || 'timeout'}). Toggle "Sim Boat" for coastal patrol simulation.`,
+            );
+          }
+        },
+        {
+          enableHighAccuracy: highAccuracy,
+          maximumAge: highAccuracy ? 4000 : 30000,
+          timeout: highAccuracy ? 10000 : 16000,
+        },
+      );
+    },
+    [probeLocation, stopGpsWatch],
+  );
+
+  // Live Geolocation watchPosition toggle
+  const handleToggleGps = () => {
+    if (isGpsActive) {
+      stopGpsWatch();
+      gpsLastFixRef.current = null;
+      gpsLastProbeRef.current = null;
       setGpsError(null);
       return;
     }
-
-    if (!('geolocation' in navigator)) {
-      setGpsError('Geolocation is not supported in this browser. Use Sim Boat to test vessel tracking.');
-      return;
-    }
-
-    setIsSimulatingBoat(false);
-    setGpsError(null);
-    setIsGpsActive(true);
-
-    gpsWatchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        const nextCoords: Coordinates = {
-          lat: Number(pos.coords.latitude.toFixed(5)),
-          lng: Number(pos.coords.longitude.toFixed(5)),
-        };
-        const speedKt =
-          typeof pos.coords.speed === 'number' && pos.coords.speed >= 0
-            ? Number((pos.coords.speed * 1.94384).toFixed(1))
-            : 0;
-        const heading =
-          typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
-            ? pos.coords.heading
-            : null;
-
-        setVessel((prev) => {
-          const computedHeading =
-            heading ??
-            (prev.coords.lat !== nextCoords.lat || prev.coords.lng !== nextCoords.lng
-              ? calculateBearingDeg(prev.coords, nextCoords)
-              : prev.headingDeg);
-          const nextTrail = [...prev.breadcrumb, nextCoords].slice(-120);
-          return {
-            coords: nextCoords,
-            speedKnots: speedKt,
-            headingDeg: computedHeading,
-            driftKnots: Number((displayedTelemetry.currentVelocityMs * 1.94384).toFixed(1)),
-            accuracyM: Math.round(pos.coords.accuracy),
-            source: 'gps',
-            breadcrumb: nextTrail,
-          };
-        });
-        void probeLocation(nextCoords);
-      },
-      (err) => {
-        setIsGpsActive(false);
-        setGpsError(
-          `GPS unavailable (${err.message}). Toggle "Sim Boat" for realistic coastal patrol tracking.`,
-        );
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 },
-    );
+    gpsLastFixRef.current = null;
+    gpsLastProbeRef.current = null;
+    startGpsWatch(true);
   };
 
   useEffect(() => {
     return () => {
-      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
-      }
+      stopGpsWatch();
     };
-  }, []);
+  }, [stopGpsWatch]);
 
   // Simulated Coastal Boat Movement for Desktop Testing
   useEffect(() => {
@@ -559,6 +652,14 @@ export default function App() {
   };
 
   const handleCenterOnVessel = () => {
+    if (!isGpsActive && !isSimulatingBoat) {
+      // Request live GPS lock when user taps the map crosshair button
+      gpsLastFixRef.current = null;
+      gpsLastProbeRef.current = null;
+      startGpsWatch(true);
+      return;
+    }
+    setMapFocusSignal({ coords: vessel.coords, zoom: 12, seq: Date.now() });
     void probeLocation(vessel.coords);
   };
 
@@ -648,14 +749,17 @@ export default function App() {
     }
   };
 
+  // Critical Early Return: render ONLY the splash screen in the DOM during the first 4 seconds
+  if (showSplash) {
+    return <SplashScreen />;
+  }
+
   return (
     <div
-      className={`min-h-screen flex flex-col bg-[#F4F8FB] dark:bg-[#07192E] text-[#07192E] dark:text-[#EAF4FA] transition-colors duration-200 ${
+      className={`min-h-screen flex flex-col bg-[#F4F8FB] dark:bg-[#07192E] text-[#07192E] dark:text-[#EAF4FA] transition-colors duration-200 animate-dashboard-enter ${
         mode === 'tactical' ? 'tactical-grid' : ''
       }`}
     >
-      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
-
       <Header
         mode={mode}
         onModeChange={handleModeChange}
@@ -697,17 +801,21 @@ export default function App() {
                 onToggleBathymetry={() => setShowBathymetry((v) => !v)}
                 activeProbe={activeProbe}
                 telemetry={displayedTelemetry}
+                safetyStatus={safetyStatus}
                 isLoadingTelemetry={isLoadingTelemetry}
                 vessel={vessel}
                 safeHarbor={safeHarbor}
                 activeHarborId={activeHarborId}
+                isGpsActive={isGpsActive}
+                isAcquiringGps={isAcquiringGps}
+                mapFocusSignal={mapFocusSignal}
                 onSelectHarborPreset={handleSelectHarborPreset}
                 onMapTap={handleMapTap}
                 onCenterOnVessel={handleCenterOnVessel}
               />
             </div>
 
-            <div className={mobileTab === 'telemetry' || mobileTab === 'map' ? 'block' : 'hidden lg:block'}>
+            <div className={mobileTab === 'telemetry' ? 'block' : 'hidden lg:block'}>
               <TelemetryPanel
                 telemetry={displayedTelemetry}
                 capsizeRisk={capsizeRisk}
@@ -748,6 +856,7 @@ export default function App() {
                 vessel={vessel}
                 safeHarbor={safeHarbor}
                 isGpsActive={isGpsActive}
+                isAcquiringGps={isAcquiringGps}
                 isSimulatingBoat={isSimulatingBoat}
                 gpsError={gpsError}
                 onToggleGps={handleToggleGps}

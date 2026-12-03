@@ -84,7 +84,7 @@ export const CoastGuardDispatchModal: React.FC<CoastGuardDispatchModalProps> = (
       role="dialog"
       aria-modal="true"
       aria-labelledby="cg-dispatch-title"
-      className="fixed inset-0 z-[96] flex items-center justify-center bg-[#040D18]/82 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#040D18]/82 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
     >
       <div className="w-full max-w-xl rounded-2xl bg-[#07192E] border-2 border-[#EF4444] text-[#EAF4FA] shadow-2xl overflow-hidden my-auto">
         {/* Flashing Emergency Dispatch Header */}

@@ -1,7 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Anchor, Compass, Layers, LocateFixed, Navigation, Waves } from 'lucide-react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Anchor,
+  Check,
+  CheckCircle2,
+  Layers,
+  LocateFixed,
+  Navigation,
+  X,
+} from 'lucide-react';
 import type {
   BaseLayerId,
   Coordinates,
@@ -9,6 +19,7 @@ import type {
   MarineTelemetry,
   OperationMode,
   SafeHarborPoint,
+  SafetyStatus,
   VesselTrackState,
 } from '../types/marine';
 import { HARBOR_PRESETS, toDMS } from '../utils/marineMath';
@@ -21,24 +32,37 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 });
 
-const BASE_TILE_CONFIG: Record<BaseLayerId, { label: string; url: string; attribution: string; maxZoom: number }> = {
+const BASE_TILE_CONFIG: Record<
+  BaseLayerId,
+  { label: string; desc: string; url: string; attribution: string; maxZoom: number }
+> = {
   ocean: {
-    label: 'Esri Ocean',
+    label: 'Ocean Base',
+    desc: 'Esri bathymetric ocean chart',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles &copy; Esri &mdash; GEBCO, NOAA, National Geographic',
     maxZoom: 13,
   },
   osm: {
-    label: 'OSM Standard',
+    label: 'Standard Map',
+    desc: 'OpenStreetMap coastal roads',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 18,
   },
+  satellite: {
+    label: 'Satellite',
+    desc: 'Esri World Imagery (zero key)',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri World Imagery',
+    maxZoom: 18,
+  },
   dark: {
-    label: 'Tactical Dark',
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 19,
+    label: 'Radar Dark',
+    desc: 'Night-vision inverted radar filter',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors · Tactical Radar Filter',
+    maxZoom: 18,
   },
 };
 
@@ -52,10 +76,14 @@ interface MarineMapProps {
   onToggleBathymetry: () => void;
   activeProbe: Coordinates;
   telemetry: MarineTelemetry;
+  safetyStatus: SafetyStatus;
   isLoadingTelemetry: boolean;
   vessel: VesselTrackState;
   safeHarbor: SafeHarborPoint;
   activeHarborId: string;
+  isGpsActive: boolean;
+  isAcquiringGps: boolean;
+  mapFocusSignal: { coords: Coordinates; zoom?: number; seq: number } | null;
   onSelectHarborPreset: (preset: HarborPreset) => void;
   onMapTap: (coords: Coordinates) => void;
   onCenterOnVessel: () => void;
@@ -125,15 +153,22 @@ export const MarineMap: React.FC<MarineMapProps> = ({
   onToggleBathymetry,
   activeProbe,
   telemetry,
+  safetyStatus,
   isLoadingTelemetry,
   vessel,
   safeHarbor,
   activeHarborId,
+  isGpsActive,
+  isAcquiringGps,
+  mapFocusSignal,
   onSelectHarborPreset,
   onMapTap,
   onCenterOnVessel,
 }) => {
+  const [layersOpen, setLayersOpen] = useState(false);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const baseLayerRef = useRef<L.TileLayer | null>(null);
   const seamarkLayerRef = useRef<L.TileLayer | null>(null);
@@ -148,6 +183,18 @@ export const MarineMap: React.FC<MarineMapProps> = ({
   useEffect(() => {
     onMapTapRef.current = onMapTap;
   }, [onMapTap]);
+
+  // Close Layers dropdown when clicking outside
+  useEffect(() => {
+    if (!layersOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setLayersOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [layersOpen]);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -164,6 +211,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     L.control.scale({ imperial: false, metric: true, position: 'bottomleft' }).addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
+      setLayersOpen(false);
       onMapTapRef.current({
         lat: Number(e.latlng.lat.toFixed(5)),
         lng: Number(e.latlng.lng.toFixed(5)),
@@ -172,10 +220,9 @@ export const MarineMap: React.FC<MarineMapProps> = ({
 
     mapRef.current = map;
 
-    // Ensure crisp layout after mount, tab switches, or device rotation
     const resizeTimer = window.setTimeout(() => {
       map.invalidateSize();
-    }, 250);
+    }, 220);
 
     const resizeObserver = new ResizeObserver(() => {
       map.invalidateSize();
@@ -190,7 +237,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     };
   }, []);
 
-  // Switch Base Tile Layer
+  // Switch Base Tile Layer (zero watermarks, zero API key required)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -202,6 +249,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     const layer = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
+      className: 'sg-base-tile-layer',
     });
     layer.addTo(map);
     layer.bringToBack();
@@ -239,7 +287,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     if (showBathymetry) {
       if (!bathymetryLayerRef.current) {
         bathymetryLayerRef.current = L.tileLayer(
-          'https://tiles.emodnet-bathymetry.eu/2020/baselayer/web_mercator/{z}/{y}/{x}.png',
+          'https://tiles.emodnet-bathymetry.eu/2020/baselayer/web_mercator/{z}/{x}/{y}.png',
           {
             attribution: '&copy; EMODnet Bathymetry',
             maxZoom: 14,
@@ -259,7 +307,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     const map = mapRef.current;
     if (!map) return;
 
-    const isDanger = telemetry.source === 'simulated';
+    const isDanger = telemetry.source === 'simulated' || safetyStatus === 'DANGER';
     const depthLabel = telemetry.bathymetry.isLand
       ? 'SHORELINE / LAND'
       : `${telemetry.bathymetry.depthMeters.toFixed(1)} m`;
@@ -300,7 +348,7 @@ export const MarineMap: React.FC<MarineMapProps> = ({
       probeMarkerRef.current.setIcon(createProbeIcon(isDanger));
       probeMarkerRef.current.setPopupContent(popupHtml);
     }
-  }, [activeProbe, telemetry]);
+  }, [activeProbe, telemetry, safetyStatus]);
 
   // Update Vessel Marker, Breadcrumb Trail, Safe Harbor Pin & Return Bearing Line
   useEffect(() => {
@@ -359,6 +407,14 @@ export const MarineMap: React.FC<MarineMapProps> = ({
     }
   }, [vessel, safeHarbor]);
 
+  // Auto-fly map when GPS acquires lock or user centers on vessel
+  useEffect(() => {
+    if (!mapFocusSignal || !mapRef.current) return;
+    mapRef.current.flyTo([mapFocusSignal.coords.lat, mapFocusSignal.coords.lng], mapFocusSignal.zoom ?? 12, {
+      duration: 0.9,
+    });
+  }, [mapFocusSignal]);
+
   const handleJumpHarbor = (preset: HarborPreset) => {
     onSelectHarborPreset(preset);
     if (mapRef.current) {
@@ -370,121 +426,182 @@ export const MarineMap: React.FC<MarineMapProps> = ({
 
   const handleLocateVessel = () => {
     onCenterOnVessel();
-    if (mapRef.current) {
-      mapRef.current.flyTo([vessel.coords.lat, vessel.coords.lng], 11, {
-        duration: 0.75,
-      });
-    }
   };
+
+  const applyRadarDarkFilter = baseLayer === 'dark';
+
+  const statusMeta = {
+    SAFE: {
+      icon: CheckCircle2,
+      text: 'SAFE',
+      cls: 'text-[#065F46] dark:text-[#34D399]',
+    },
+    CAUTION: {
+      icon: AlertTriangle,
+      text: 'CAUTION',
+      cls: 'text-[#B45309] dark:text-[#FBBF24]',
+    },
+    DANGER: {
+      icon: AlertOctagon,
+      text: 'DANGER',
+      cls: 'text-[#DC2626] dark:text-[#F87171]',
+    },
+  }[safetyStatus];
+  const StatusIcon = statusMeta.icon;
 
   return (
     <section
       aria-label="Interactive Nautical Map"
       className="flex flex-col rounded-2xl border border-[#CBD8E4] dark:border-[#17D1D8]/25 bg-white dark:bg-[#0B2038] overflow-hidden shadow-sm"
     >
-      {/* Top Quick-Jump Harbor Presets Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#DCE6F0] dark:border-[#17D1D8]/20 bg-[#F7FAFD] dark:bg-[#081A2E]">
-        <div className="flex items-center gap-2 min-w-0">
-          <Compass className="w-4 h-4 text-[#0A7B83] dark:text-[#17D1D8] shrink-0" />
-          <span className="text-xs font-semibold text-[#07192E] dark:text-[#EAF4FA] whitespace-nowrap">
-            Harbor Sectors
-          </span>
-          <span className="hidden sm:inline text-xs text-[#4C647B] dark:text-[#8FB0C9] truncate">
-            Tap anywhere on water for live GEBCO depth &amp; waves
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
-          {HARBOR_PRESETS.map((preset) => {
-            const active = activeHarborId === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => handleJumpHarbor(preset)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#07192E] text-white dark:bg-[#17D1D8] dark:text-[#07192E]'
-                    : 'bg-white text-[#233E57] border border-[#CBD8E4] hover:border-[#0A7B83] dark:bg-[#0D2542] dark:text-[#C5DCEF] dark:border-[#1F3F63] dark:hover:border-[#17D1D8]'
-                }`}
-              >
-                {preset.name}
-              </button>
-            );
-          })}
-        </div>
+      {/* Slim, Low-Profile Harbor Sector Selector Strip */}
+      <div className="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[#E3ECF3] dark:border-[#163354] bg-[#F8FBFE] dark:bg-[#081A2E] overflow-x-auto no-scrollbar">
+        {HARBOR_PRESETS.map((preset) => {
+          const active = activeHarborId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handleJumpHarbor(preset)}
+              className={`min-h-[30px] px-3 py-1 rounded-full text-[11px] sm:text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#07192E] text-white dark:bg-[#17D1D8] dark:text-[#07192E]'
+                  : 'text-[#314E69] hover:bg-[#EAF2F8] dark:text-[#A9C7DE] dark:hover:bg-[#112C4A]'
+              }`}
+            >
+              {preset.name}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Map Canvas Container */}
-      <div className="relative w-full h-[380px] sm:h-[450px] lg:h-[520px]">
+      {/* Interactive Map Stage (65%+ of mobile viewport) */}
+      <div
+        className={`relative w-full h-[calc(100svh-240px)] min-h-[370px] sm:h-[470px] lg:h-[540px] ${
+          applyRadarDarkFilter ? 'sg-radar-dark-map' : ''
+        }`}
+      >
         <div ref={containerRef} className="w-full h-full cursor-crosshair" />
 
-        {/* Top-Left Map Layer Controls */}
-        <div className="absolute top-3 left-3 z-[450] flex flex-col gap-2 max-w-[calc(100%-64px)]">
-          {/* Base Map Switcher */}
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/95 dark:bg-[#07192E]/92 backdrop-blur-md border border-[#CBD8E4] dark:border-[#17D1D8]/30 shadow-md">
-            {(Object.keys(BASE_TILE_CONFIG) as BaseLayerId[]).map((layerId) => {
-              const isSelected = baseLayer === layerId;
-              return (
-                <button
-                  key={layerId}
-                  type="button"
-                  onClick={() => onBaseLayerChange(layerId)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#07192E] text-white dark:bg-[#17D1D8] dark:text-[#07192E]'
-                      : 'text-[#2C4760] hover:bg-[#EDF4FA] dark:text-[#B9D3E8] dark:hover:bg-[#112C4A]'
-                  }`}
-                >
-                  {BASE_TILE_CONFIG[layerId].label}
-                </button>
-              );
-            })}
+        {/* Single Compact Top-Right Map Control Cluster: Layers Popover + Locate */}
+        <div
+          ref={popoverRef}
+          className="absolute top-3 right-3 z-[500] flex flex-col items-end gap-2"
+        >
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLayersOpen((open) => !open)}
+              aria-expanded={layersOpen}
+              aria-label="Map base layers and nautical overlays"
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl backdrop-blur-md border shadow-md text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                layersOpen
+                  ? 'bg-[#07192E] text-[#17D1D8] border-[#17D1D8]/60'
+                  : 'bg-white/95 dark:bg-[#07192E]/92 text-[#07192E] dark:text-[#EAF4FA] border-[#CBD8E4] dark:border-[#17D1D8]/35 hover:bg-[#EDF4FA] dark:hover:bg-[#0F2A47]'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0 text-[#0A7B83] dark:text-[#17D1D8]" />
+              <span>Layers</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLocateVessel}
+              title={isGpsActive ? 'Center on live GPS position' : 'Lock live GPS location'}
+              aria-label={isGpsActive ? 'Center on live GPS position' : 'Lock live GPS location'}
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl backdrop-blur-md border shadow-md transition-colors cursor-pointer ${
+                isGpsActive
+                  ? 'bg-[#065F46] text-white border-[#10B981] dark:bg-[#10B981] dark:text-[#07192E]'
+                  : 'bg-white/95 dark:bg-[#07192E]/92 text-[#07192E] dark:text-[#17D1D8] border-[#CBD8E4] dark:border-[#17D1D8]/35 hover:bg-[#EDF4FA] dark:hover:bg-[#0F2A47]'
+              }`}
+            >
+              <LocateFixed className={`w-4 h-4 ${isAcquiringGps ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          {/* C-MAP Alternative Overlays */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleSeamarks}
-              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold backdrop-blur-md border shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
-                showSeamarks
-                  ? 'bg-[#07192E]/92 text-[#17D1D8] border-[#17D1D8]/50'
-                  : 'bg-white/92 text-[#334E68] border-[#CBD8E4] dark:bg-[#07192E]/80 dark:text-[#96B5CE] dark:border-[#244366]'
-              }`}
+          {/* Neat Dropdown Popover (sits cleanly below Leaflet popups z-[1000]) */}
+          {layersOpen && (
+            <div
+              role="menu"
+              className="w-60 rounded-xl bg-white/98 dark:bg-[#07192E]/96 backdrop-blur-md border border-[#CBD8E4] dark:border-[#17D1D8]/35 shadow-2xl p-3 space-y-3 z-[850]"
             >
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              OpenSeaMap Seamarks
-            </button>
-            <button
-              type="button"
-              onClick={onToggleBathymetry}
-              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold backdrop-blur-md border shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
-                showBathymetry
-                  ? 'bg-[#07192E]/92 text-[#E5B358] border-[#E5B358]/50'
-                  : 'bg-white/92 text-[#334E68] border-[#CBD8E4] dark:bg-[#07192E]/80 dark:text-[#96B5CE] dark:border-[#244366]'
-              }`}
-            >
-              <Waves className="w-3.5 h-3.5 shrink-0" />
-              EMODnet Depth Shading
-            </button>
-          </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#4C647B] dark:text-[#8FB0CA]">
+                  Base Chart
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLayersOpen(false)}
+                  aria-label="Close layers menu"
+                  className="p-1 rounded-md text-[#526D86] dark:text-[#8FB0CA] hover:bg-[#EDF4FA] dark:hover:bg-[#112C4A] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {(Object.keys(BASE_TILE_CONFIG) as BaseLayerId[]).map((layerId) => {
+                  const selected = baseLayer === layerId;
+                  return (
+                    <button
+                      key={layerId}
+                      type="button"
+                      onClick={() => onBaseLayerChange(layerId)}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                        selected
+                          ? 'bg-[#07192E] text-white dark:bg-[#17D1D8] dark:text-[#07192E]'
+                          : 'bg-[#F4F8FB] text-[#233E57] hover:bg-[#E7F0F7] dark:bg-[#0D2542] dark:text-[#C5DCEF] dark:hover:bg-[#133256]'
+                      }`}
+                    >
+                      <span className="truncate">{BASE_TILE_CONFIG[layerId].label}</span>
+                      {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-2 border-t border-[#E3ECF3] dark:border-[#163354] space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#4C647B] dark:text-[#8FB0CA]">
+                  Nautical Overlays
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onToggleSeamarks}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 bg-[#F4F8FB] dark:bg-[#0D2542] text-xs font-semibold text-[#07192E] dark:text-[#EAF4FA] hover:bg-[#E7F0F7] dark:hover:bg-[#133256] cursor-pointer"
+                >
+                  <span>OpenSeaMap Seamarks</span>
+                  <span
+                    className={`w-8 h-4.5 rounded-full flex items-center px-0.5 transition-colors ${
+                      showSeamarks ? 'bg-[#0A7B83] dark:bg-[#17D1D8] justify-end' : 'bg-[#CBD8E4] dark:bg-[#224163] justify-start'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-white dark:bg-[#07192E] shadow-sm" />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleBathymetry}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 bg-[#F4F8FB] dark:bg-[#0D2542] text-xs font-semibold text-[#07192E] dark:text-[#EAF4FA] hover:bg-[#E7F0F7] dark:hover:bg-[#133256] cursor-pointer"
+                >
+                  <span>EMODnet Depth Shading</span>
+                  <span
+                    className={`w-8 h-4.5 rounded-full flex items-center px-0.5 transition-colors ${
+                      showBathymetry ? 'bg-[#9A6710] dark:bg-[#E5B358] justify-end' : 'bg-[#CBD8E4] dark:bg-[#224163] justify-start'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-white dark:bg-[#07192E] shadow-sm" />
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Top-Right Center on Vessel Button */}
-        <button
-          type="button"
-          onClick={handleLocateVessel}
-          title="Center map on active vessel"
-          aria-label="Center map on active vessel"
-          className="absolute top-3 right-3 z-[450] min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/95 dark:bg-[#07192E]/92 text-[#07192E] dark:text-[#17D1D8] border border-[#CBD8E4] dark:border-[#17D1D8]/35 shadow-md hover:bg-[#EDF4FA] dark:hover:bg-[#0F2A47] transition-colors cursor-pointer"
-        >
-          <LocateFixed className="w-5 h-5" />
-        </button>
-
-        {/* Bottom-Center Compact Coordinate & Depth HUD Overlay */}
-        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-[440] hidden sm:flex items-center gap-4 px-4 py-2 rounded-xl bg-[#07192E]/90 backdrop-blur-md border border-[#17D1D8]/35 text-xs text-[#EAF4FA] shadow-lg">
-          <div className="flex items-center gap-2 font-mono">
+        {/* Desktop Subtle Coordinate HUD Pill (hidden on small mobile to keep map completely clean) */}
+        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-[440] hidden md:flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-[#07192E]/88 backdrop-blur-md border border-[#17D1D8]/30 text-xs text-[#EAF4FA] shadow-md">
+          <div className="flex items-center gap-1.5 font-mono">
             <Navigation className="w-3.5 h-3.5 text-[#17D1D8]" />
             <span>
               {mode === 'tactical'
@@ -493,18 +610,48 @@ export const MarineMap: React.FC<MarineMapProps> = ({
             </span>
           </div>
           <span className="text-[#17D1D8]/40" aria-hidden="true">|</span>
-          <div className="font-mono font-semibold text-[#E5B358]">
-            {isLoadingTelemetry
-              ? 'Sounding...'
-              : telemetry.bathymetry.isLand
-                ? 'SHORELINE / LAND'
-                : `${telemetry.bathymetry.depthMeters.toFixed(1)} m`}
-          </div>
-          <span className="text-[#17D1D8]/40" aria-hidden="true">|</span>
-          <div className="flex items-center gap-1.5 font-mono text-[#17D1D8]">
-            <Anchor className="w-3.5 h-3.5 text-[#E5B358]" />
+          <div className="flex items-center gap-1.5 font-mono text-[#E5B358]">
+            <Anchor className="w-3.5 h-3.5" />
             <span>{safeHarbor.name}</span>
           </div>
+        </div>
+      </div>
+
+      {/* Pinned Live Telemetry Strip directly below the map (At-a-Glance, Zero Scroll) */}
+      <div
+        aria-label="Pinned Live Telemetry Summary"
+        className="grid grid-cols-3 divide-x divide-[#DCE6F0] dark:divide-[#163354] border-t border-[#CBD8E4] dark:border-[#17D1D8]/25 bg-white dark:bg-[#081A2E]"
+      >
+        <div className="px-3 py-2.5 flex flex-col justify-center">
+          <span className="text-[10px] sm:text-[11px] font-semibold text-[#4C647B] dark:text-[#8FB0CA]">
+            Water Depth
+          </span>
+          <span className="mt-0.5 text-sm sm:text-base font-mono font-extrabold text-[#07192E] dark:text-[#E5B358] truncate">
+            {isLoadingTelemetry
+              ? '...'
+              : telemetry.bathymetry.isLand
+                ? 'LAND'
+                : `${telemetry.bathymetry.depthMeters.toFixed(1)} m`}
+          </span>
+        </div>
+
+        <div className="px-3 py-2.5 flex flex-col justify-center">
+          <span className="text-[10px] sm:text-[11px] font-semibold text-[#4C647B] dark:text-[#8FB0CA]">
+            Wave Height
+          </span>
+          <span className="mt-0.5 text-sm sm:text-base font-mono font-extrabold text-[#0A7B83] dark:text-[#17D1D8] truncate">
+            {isLoadingTelemetry ? '...' : `${telemetry.waveHeight.toFixed(2)} m`}
+          </span>
+        </div>
+
+        <div className="px-3 py-2.5 flex flex-col justify-center">
+          <span className="text-[10px] sm:text-[11px] font-semibold text-[#4C647B] dark:text-[#8FB0CA]">
+            Safety Status
+          </span>
+          <span className={`mt-0.5 inline-flex items-center gap-1 text-sm sm:text-base font-extrabold ${statusMeta.cls}`}>
+            <StatusIcon className="w-4 h-4 shrink-0" />
+            <span>{statusMeta.text}</span>
+          </span>
         </div>
       </div>
     </section>

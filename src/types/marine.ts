@@ -1,6 +1,6 @@
 export type OperationMode = 'fisherman' | 'tactical';
 
-export type BaseLayerId = 'ocean' | 'osm' | 'dark';
+export type BaseLayerId = 'ocean' | 'osm' | 'satellite' | 'dark';
 
 export type SafetyStatus = 'SAFE' | 'CAUTION' | 'DANGER';
 

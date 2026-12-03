@@ -15,6 +15,7 @@ interface NavigationPanelProps {
   vessel: VesselTrackState;
   safeHarbor: SafeHarborPoint;
   isGpsActive: boolean;
+  isAcquiringGps: boolean;
   isSimulatingBoat: boolean;
   gpsError: string | null;
   onToggleGps: () => void;
@@ -28,6 +29,7 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
   vessel,
   safeHarbor,
   isGpsActive,
+  isAcquiringGps,
   isSimulatingBoat,
   gpsError,
   onToggleGps,
@@ -63,8 +65,8 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
                 : 'bg-[#F4F8FB] text-[#233E57] border border-[#CBD8E4] hover:border-[#0A7B83] dark:bg-[#081A2E] dark:text-[#C5DCEF] dark:border-[#1E3F66]'
             }`}
           >
-            <Satellite className="w-3.5 h-3.5" />
-            {isGpsActive ? 'GPS Live' : 'Start GPS'}
+            <Satellite className={`w-3.5 h-3.5 ${isAcquiringGps ? 'animate-pulse' : ''}`} />
+            {isAcquiringGps ? 'Locking GPS...' : isGpsActive ? 'GPS Live' : 'Start GPS'}
           </button>
 
           <button
@@ -131,14 +133,22 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
         <div className="sm:col-span-7 space-y-3">
           {/* Coordinates (Both DMS and Decimal for Tactical / Naval readiness) */}
           <div className="p-3 rounded-xl bg-[#F4F8FB] dark:bg-[#081A2E] border border-[#DCE6F0] dark:border-[#193A5E]">
-            <div className="text-[11px] font-semibold text-[#4C647B] dark:text-[#8FB0CA]">
-              Active Vessel Fix ({vessel.source === 'gps' ? 'Live GPS' : vessel.source === 'simulated' ? 'Simulated Track' : 'Manual Plot'})
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#4C647B] dark:text-[#8FB0CA]">
+              <span>
+                Active Vessel Fix ({vessel.source === 'gps' ? 'Live GPS' : vessel.source === 'simulated' ? 'Simulated Track' : 'Manual Plot'})
+              </span>
+              {vessel.accuracyM !== null && (
+                <span className="font-mono text-[#0A7B83] dark:text-[#17D1D8]">
+                  ±{vessel.accuracyM}m
+                </span>
+              )}
             </div>
             <div className="mt-1 font-mono text-xs sm:text-sm font-bold text-[#07192E] dark:text-[#17D1D8]">
               {toDMS(vessel.coords.lat, true)} · {toDMS(vessel.coords.lng, false)}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-[#526D86] dark:text-[#8EB0CA]">
-              {vessel.coords.lat.toFixed(5)}° N, {vessel.coords.lng.toFixed(5)}° E
+              {Math.abs(vessel.coords.lat).toFixed(5)}° {vessel.coords.lat >= 0 ? 'N' : 'S'},{' '}
+              {Math.abs(vessel.coords.lng).toFixed(5)}° {vessel.coords.lng >= 0 ? 'E' : 'W'}
             </div>
           </div>
 
