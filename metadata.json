@@ -1,0 +1,6 @@
+{
+  "name": "SAMUDRA GUARD — Ocean Security & Protection",
+  "description": "High-precision mobile-first marine safety, live bathymetry, wave telemetry, GPS patrol navigation, and AI survival co-pilot PWA for coastal fishermen and naval crews.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

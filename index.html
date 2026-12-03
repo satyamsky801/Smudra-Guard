@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>SAMUDRA GUARD — Ocean Security &amp; Protection</title>
+    <meta
+      name="description"
+      content="High-precision mobile-first marine safety, live bathymetry, wave telemetry, GPS patrol navigation, and AI survival co-pilot PWA for coastal fishermen and naval crews."
+    />
+    <meta property="og:title" content="SAMUDRA GUARD — Ocean Security &amp; Protection" />
+    <meta
+      property="og:description"
+      content="Real-time sea depth, wave hazards, weather, GPS navigation, multi-region marine timezones, and AI survival guidance."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- PWA & iOS Safari Compliance -->
+    <meta name="theme-color" content="#07192E" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SamudraGuard" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+
+    <!-- Domain Typography: Plus Jakarta Sans + JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Leaflet CSS CDN for guaranteed marker/tile styling -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+  </head>
+  <body class="bg-[#F4F8FB] text-[#07192E] dark:bg-[#07192E] dark:text-[#EAF4FA] antialiased selection:bg-[#17D1D8]/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
